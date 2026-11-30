@@ -11,6 +11,7 @@ use Illuminate\Support\Facades\Http;
 class ScanController extends Controller
 {
     private const MAX_SIDE = 600;
+    private const confidence = 50;
 
     private const LABEL_ALIASES = [
         'organic waste' => 'organic',
