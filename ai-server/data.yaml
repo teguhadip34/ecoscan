@@ -1,0 +1,13 @@
+train: ../train/images
+val: ../valid/images
+test: ../test/images
+
+nc: 4
+names: ['general waste', 'hazardous waste', 'organic', 'recyclable']
+
+roboflow:
+  workspace: ecotrack
+  project: ecotrack
+  version: 11
+  license: Public Domain
+  url: https://universe.roboflow.com/ecotrack/ecotrack/dataset/11

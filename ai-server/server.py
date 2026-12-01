@@ -6,11 +6,12 @@ from io import BytesIO
 from fastapi import FastAPI, UploadFile, File, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
-from PIL import Image
+from PIL import Image, ImageDraw
 from ultralytics import YOLO
 
 ROOT = Path(__file__).resolve().parent
 WEIGHTS = ROOT / "models" / "best.pt"
+MIN_CONFIDENCE = 0.50
 
 app = FastAPI(title="Waste YOLO Detection API")
 model = None
@@ -42,8 +43,8 @@ async def detect(file: UploadFile = File(...)):
         width, height = image.size
         results = model.predict(
             source=image,
-            conf=0.20,
-            imgsz=384,
+            conf=MIN_CONFIDENCE,
+            imgsz=640,
             verbose=False
         )
         detections = []
@@ -70,8 +71,14 @@ async def detect(file: UploadFile = File(...)):
                 })
         detections.sort(key=lambda item: item["confidence"], reverse=True)
 
-        annotated_bgr = results[0].plot()
-        annotated_rgb = Image.fromarray(annotated_bgr[:, :, ::-1].copy())
+        annotated_rgb = image.copy()
+        draw = ImageDraw.Draw(annotated_rgb)
+        for detection in detections:
+            x1, y1, x2, y2 = detection["box"]
+            label = f'{detection["class_name"]} {detection["confidence"]:.0%}'
+            draw.rectangle((x1, y1, x2, y2), outline="#22c55e", width=3)
+            draw.text((x1, max(0, y1 - 18)), label, fill="#22c55e")
+
         annotated_rgb.thumbnail((900, 900))
         annotated_buffer = BytesIO()
         annotated_rgb.save(annotated_buffer, format="JPEG", quality=85, optimize=True)

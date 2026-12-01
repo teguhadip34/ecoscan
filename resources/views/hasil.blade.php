@@ -32,6 +32,22 @@
             ->sortByDesc('confidence')
             ->values();
         $topCategory = $topCategories[0];
+
+        $lowConfidence = ((float) ($scan->confidence ?? 0)) < 50;
+
+$metrikPath = storage_path('app/metrik.json');
+$metrik = is_file($metrikPath) ? json_decode(file_get_contents($metrikPath), true) : null;
+if (! is_array($metrik) || empty($metrik['kelas'])) {
+    $metrik = null;
+}
+
+$kategoriMap = [
+    'organic' => 'Organik',
+    'recyclable' => 'Anorganik', 'plastic' => 'Anorganik', 'metal' => 'Anorganik',
+    'glass' => 'Anorganik', 'paper' => 'Anorganik', 'cardboard' => 'Anorganik',
+    'residual' => 'Residu',
+    'hazardous waste' => 'B3',
+];
     @endphp
 
     @if ($reward && ($reward['xp_gained'] > 0 || $reward['achievement_xp'] > 0))
@@ -120,6 +136,11 @@
                         <p class="text-xs font-bold uppercase tracking-wider text-green-100">Prediksi utama · Top 1</p>
                         <div class="mt-2 flex items-end justify-between gap-3"><h2 class="text-3xl font-extrabold sm:text-4xl">{{ $topCategory['name'] }}</h2><p class="shrink-0 text-3xl font-extrabold">{{ number_format((float) $topCategory['confidence'], 2) }}%</p></div>
                         <p class="mt-2 text-xs text-green-100">Label AI: {{ $scan->detected_label ?: $scan->wasteType?->name ?: 'Belum dikenali' }}</p>
+                        @if ($lowConfidence)
+    <span class="mt-2 inline-block rounded-full bg-yellow-100 px-3 py-1 text-[11px] font-bold text-yellow-800">
+        Keyakinan rendah, coba foto lebih jelas
+    </span>
+@endif
                     </div>
                     <div class="mt-3 rounded-2xl border border-gray-100 bg-gray-50 p-4">
                         <p class="text-xs font-bold uppercase tracking-wide text-gray-500">3 jenis sampah lainnya</p>
@@ -131,6 +152,7 @@
                                 </div>
                             @endforeach
                         </div>
+                        
                         @if (! $scan->wasteType)
                             <p class="mt-3 text-[11px] text-gray-500">AI belum dapat memastikan kategori. Coba foto lebih terang, fokus, dan menampilkan satu objek dengan jelas.</p>
                         @endif
@@ -138,6 +160,101 @@
                 </div>
             </div>
         </div>
+@if ($metrik)
+<div class="rounded-3xl border border-green-100 bg-white p-5 shadow-sm sm:p-7">
+    <p class="text-xs font-bold uppercase tracking-wider text-green-600">Evaluasi Model</p>
+    <h3 class="mt-1 text-lg font-bold text-gray-900">Seberapa akurat AI ini?</h3>
+
+    <div class="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
+        @foreach (['Precision' => 'precision', 'Recall' => 'recall', 'mAP50' => 'map50', 'mAP50-95' => 'map50_95'] as $nama => $key)
+            <div class="rounded-2xl bg-gray-50 p-3">
+                <p class="text-xs text-gray-500">{{ $nama }}</p>
+                <p class="text-2xl font-extrabold text-green-800">{{ number_format($metrik[$key] ?? 0, 2) }}</p>
+            </div>
+        @endforeach
+    </div>
+
+    <div class="mt-6 grid gap-6 md:grid-cols-2">
+        {{-- Confusion matrix --}}
+        <div>
+            <p class="mb-2 text-sm font-bold text-gray-800">Confusion matrix</p>
+            @if (! empty($metrik['matriks']))
+                @php $lm = $metrik['label_matriks']; @endphp
+                <table class="w-full table-fixed border-separate text-center" style="border-spacing:3px">
+                    <thead>
+                        <tr>
+                            <th></th>
+                            <th colspan="{{ count($lm) }}" class="text-xs font-medium text-gray-500">Label asli</th>
+                        </tr>
+                        <tr class="text-[10px] font-medium text-gray-500">
+                            <th class="text-right">Prediksi</th>
+                            @foreach ($lm as $nama)
+                                <th class="truncate" title="{{ $nama }}">{{ \Illuminate\Support\Str::limit($nama, 7, '') }}</th>
+                            @endforeach
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach ($metrik['matriks'] as $i => $baris)
+                            <tr>
+                                <th class="truncate pr-1 text-right text-[10px] font-medium text-gray-500" title="{{ $lm[$i] }}">
+                                    {{ \Illuminate\Support\Str::limit($lm[$i], 7, '') }}
+                                </th>
+                                @foreach ($baris as $j => $v)
+                                    @php $a = 0.05 + min(1, $v) * 0.9; @endphp
+                                    <td class="rounded-md py-2.5 text-xs font-bold"
+                                        style="background:rgba(5,150,105,{{ number_format($a, 2) }});color:{{ $v > 0.55 ? '#fff' : '#064e3b' }}"
+                                        title="Prediksi {{ $lm[$i] }}, asli {{ $lm[$j] }}">
+                                        {{ $v == 0 ? '0' : number_format($v, 2) }}
+                                    </td>
+                                @endforeach
+                            </tr>
+                        @endforeach
+                    </tbody>
+                </table>
+                <p class="mt-2 text-[11px] text-gray-400">Diagonal = prediksi benar. Tiap kolom dijumlah menjadi 1.</p>
+            @elseif (file_exists(public_path('img/confusion_matrix.png')))
+                <img src="{{ asset('img/confusion_matrix.png') }}" alt="Confusion matrix" class="w-full rounded-xl border border-gray-100">
+            @else
+                <p class="text-sm text-gray-400">Data matriks belum tersedia.</p>
+            @endif
+        </div>
+
+        {{-- Classification report --}}
+        <div>
+            <p class="mb-2 text-sm font-bold text-gray-800">Classification report</p>
+            <table class="w-full border-separate text-center text-sm" style="border-spacing:3px">
+                <thead>
+                    <tr class="text-xs text-gray-500">
+                        <th class="text-left font-medium">Kelas</th>
+                        <th class="font-medium">Precision</th>
+                        <th class="font-medium">Recall</th>
+                        <th class="font-medium">F1</th>
+                        <th class="font-medium">mAP50</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach ($metrik['kelas'] as $k)
+                        <tr>
+                            <th class="text-left">
+                                <span class="block font-bold text-gray-800">{{ $k['kelas'] }}</span>
+                                <span class="text-[11px] font-normal text-gray-400">{{ $kategoriMap[strtolower($k['kelas'])] ?? '-' }}</span>
+                            </th>
+                            @foreach (['precision', 'recall', 'f1', 'map50'] as $m)
+                                @php $a = 0.1 + max(0, min(1, (($k[$m] ?? 0) - 0.5) / 0.5)) * 0.8; @endphp
+                                <td class="rounded-md py-3 font-bold"
+                                    style="background:rgba(5,150,105,{{ number_format($a, 2) }});color:{{ $a > 0.55 ? '#fff' : '#064e3b' }}">
+                                    {{ number_format($k[$m] ?? 0, 2) }}
+                                </td>
+                            @endforeach
+                        </tr>
+                    @endforeach
+                </tbody>
+            </table>
+            <p class="mt-2 text-[11px] text-gray-400">Makin pekat, makin tinggi nilainya.</p>
+        </div>
+    </div>
+</div>
+@endif
 
         @if ($scan->wasteType?->disposal_tip)
             <div class="overflow-hidden rounded-3xl border border-emerald-100 bg-gradient-to-r from-emerald-50 to-green-50 shadow-sm">

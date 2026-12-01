@@ -389,6 +389,7 @@ document.addEventListener('DOMContentLoaded', function () {
 
     // Route Laravel untuk deteksi YOLO
     const DETECT_URL = @json(route('scan.detect'));
+    const MIN_CONFIDENCE = 0.5;
 
     let stream = null;
     let previewObjectUrl = null;
@@ -588,7 +589,10 @@ document.addEventListener('DOMContentLoaded', function () {
                 );
             }
 
-            const detections = data.detections || [];
+            const allDetections = data.detections || [];
+            const detections = allDetections.filter(function (item) {
+                return Number(item.confidence) >= MIN_CONFIDENCE;
+            });
 
             // Gambar bounding box
             drawBoxes(
@@ -601,7 +605,9 @@ document.addEventListener('DOMContentLoaded', function () {
                 resetDetection();
 
                 setStatus(
-                    'Tidak ada objek sampah yang terdeteksi. Coba foto lain.',
+                    allDetections.length > 0
+                        ? 'Keyakinan deteksi di bawah 50%. Foto objek sampah lebih dekat dan jelas.'
+                        : 'Tidak ada objek sampah yang terdeteksi. Coba foto lain.',
                     '⚠️',
                     true
                 );

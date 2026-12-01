@@ -11,7 +11,7 @@ use Illuminate\Support\Facades\Http;
 class ScanController extends Controller
 {
     private const MAX_SIDE = 600;
-    private const confidence = 50;
+    private const MIN_CONFIDENCE_PERCENT = 50;
 
     private const LABEL_ALIASES = [
         'organic waste' => 'organic',
@@ -81,13 +81,15 @@ class ScanController extends Controller
     }
 
     $bestDetection = collect($detections)
-        ->filter(fn ($detection) => is_array($detection) && is_numeric($detection['confidence'] ?? null))
+        ->filter(fn ($detection) => is_array($detection)
+            && is_numeric($detection['confidence'] ?? null)
+            && (float) $detection['confidence'] >= self::MIN_CONFIDENCE_PERCENT / 100)
         ->sortByDesc(fn ($detection) => (float) $detection['confidence'])
         ->first();
 
     if (! $bestDetection) {
         return back()->withErrors([
-            'image' => 'YOLO tidak memberikan skor keyakinan yang valid. Coba lagi dengan gambar yang lebih jelas.',
+            'image' => 'Tidak ada deteksi dengan keyakinan minimal 50%. Foto sampah lebih dekat dan jelas, lalu coba lagi.',
         ])->withInput();
     }
 
@@ -190,7 +192,19 @@ class ScanController extends Controller
 
         usort($topCategories, fn (array $first, array $second): int => $second['confidence'] <=> $first['confidence']);
 
-        return view('hasil', compact('scan', 'topCategories'));
+        $metrikPath = storage_path('app/metrik.json');
+$metrik = is_file($metrikPath)
+    ? json_decode(file_get_contents($metrikPath), true)
+    : null;
+
+if ($metrik) {
+    foreach ($metrik['kelas'] as &$k) {
+        $k['kategori'] = $this->categoryForLabel($k['kelas']) ?? '-';
+    }
+    unset($k);
+}
+
+return view('hasil', compact('scan', 'topCategories', 'metrik'));
     }
 
     /**
