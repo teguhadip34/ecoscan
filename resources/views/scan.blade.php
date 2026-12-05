@@ -59,7 +59,7 @@
             </h2>
 
             <p class="mt-1 text-sm text-gray-500">
-                Pilih gambar atau gunakan kamera untuk memulai pemindaian.
+                Kamera memindai otomatis. Letakkan sampah di area kamera dan tunggu sampai diam sekitar 4 detik.
             </p>
         </div>
 
@@ -78,12 +78,12 @@
         <input type="hidden" name="confidence" id="confidence">
 
         {{-- MENU UPLOAD --}}
-        <div id="menu" class="relative grid gap-4 sm:grid-cols-2">
+        <div id="menu" class="relative grid gap-4">
 
             <button
                 type="button"
                 id="btnPick"
-                class="group rounded-2xl border-2 border-dashed border-green-200 bg-green-50/50 p-6 text-center transition hover:border-green-500 hover:bg-green-50"
+                class="group rounded-2xl border-2 border-dashed border-green-200 bg-green-50/50 p-4 text-center transition hover:border-green-500 hover:bg-green-50"
             >
                 <div class="mx-auto mb-3 flex h-14 w-14 items-center justify-center rounded-2xl bg-white text-2xl shadow-sm transition group-hover:scale-105">
                     🖼️
@@ -98,27 +98,20 @@
                 </span>
             </button>
 
-            <button
-                type="button"
-                id="btnCamera"
-                class="group rounded-2xl bg-gradient-to-br from-green-700 to-emerald-600 p-6 text-center text-white shadow-lg shadow-green-100 transition hover:-translate-y-0.5 hover:from-green-800 hover:to-emerald-700"
-            >
-                <div class="mx-auto mb-3 flex h-14 w-14 items-center justify-center rounded-2xl bg-white/15 text-2xl backdrop-blur">
-                    📷
-                </div>
-
-                <span class="block font-bold">
-                    Buka Kamera
-                </span>
-
-                <span class="mt-1 block text-xs text-green-100">
-                    Ambil foto secara langsung
-                </span>
-            </button>
         </div>
 
         {{-- CAMERA --}}
         <div id="cameraBox" class="relative hidden">
+
+            <div class="mb-3 flex items-center justify-between gap-3 rounded-xl border border-green-100 bg-green-50 p-3">
+                <p id="cameraStatus" class="text-sm font-medium text-green-800" aria-live="polite">
+                    Menyiapkan kamera otomatis...
+                </p>
+                <div class="flex shrink-0 gap-2">
+                    <button type="button" id="btnRetryCamera" class="hidden rounded-lg bg-green-700 px-3 py-2 text-xs font-semibold text-white">Coba lagi</button>
+                    <button type="button" id="btnStopCamera" class="rounded-lg border border-green-200 bg-white px-3 py-2 text-xs font-semibold text-green-800">Matikan kamera</button>
+                </div>
+            </div>
 
             <div class="overflow-hidden rounded-2xl bg-black shadow-lg">
                 <video
@@ -130,23 +123,6 @@
                 ></video>
             </div>
 
-            <div class="mt-4 grid grid-cols-2 gap-3">
-                <button
-                    type="button"
-                    id="btnSnap"
-                    class="rounded-xl bg-green-700 py-3.5 text-sm font-bold text-white shadow-sm transition hover:bg-green-800"
-                >
-                    📸 Ambil Foto
-                </button>
-
-                <button
-                    type="button"
-                    id="btnCancel"
-                    class="rounded-xl border border-gray-200 bg-white py-3.5 text-sm font-semibold text-gray-700 transition hover:bg-gray-50"
-                >
-                    Batal
-                </button>
-            </div>
         </div>
 
         <canvas id="canvas" class="hidden"></canvas>
@@ -327,7 +303,7 @@
                         1
                     </span>
 
-                    <span>Upload atau ambil foto sampah</span>
+                    <span>Kamera memantau area pemindaian</span>
                 </div>
 
                 <div class="flex items-center gap-3">
@@ -335,7 +311,7 @@
                         2
                     </span>
 
-                    <span>AI YOLO mendeteksi objek dari foto</span>
+                    <span>Setelah objek diam 4 detik, satu foto dikirim ke YOLO</span>
                 </div>
 
                 <div class="flex items-center gap-3">
@@ -343,7 +319,7 @@
                         3
                     </span>
 
-                    <span>Hasil deteksi ditampilkan</span>
+                    <span>Hasil disimpan dan kamera menunggu sampah berikutnya</span>
                 </div>
 
             </div>
@@ -374,6 +350,7 @@ document.addEventListener('DOMContentLoaded', function () {
     const aiIcon = document.getElementById('aiIcon');
     const loadingDots = document.getElementById('loadingDots');
     const scanLine = document.getElementById('scanLine');
+    const aiStatusBox = document.getElementById('aiStatusBox');
 
     const submitBtn = document.getElementById('submitBtn');
 
@@ -381,18 +358,23 @@ document.addEventListener('DOMContentLoaded', function () {
     const confidenceInput = document.getElementById('confidence');
 
     const btnPick = document.getElementById('btnPick');
-    const btnCamera = document.getElementById('btnCamera');
-    const btnSnap = document.getElementById('btnSnap');
-    const btnCancel = document.getElementById('btnCancel');
+    const btnRetryCamera = document.getElementById('btnRetryCamera');
+    const btnStopCamera = document.getElementById('btnStopCamera');
+    const cameraStatus = document.getElementById('cameraStatus');
 
     const scanForm = document.getElementById('scanForm');
 
     // Route Laravel untuk deteksi YOLO
     const DETECT_URL = @json(route('scan.detect'));
-    const MIN_CONFIDENCE = 0.5;
 
     let stream = null;
     let previewObjectUrl = null;
+    let motionInterval = null;
+    let motionBaseline = null;
+    let motionDetected = false;
+    let lastMotionAt = 0;
+    let isAutoProcessing = false;
+    let isCameraPaused = false;
 
 
     // ==========================================
@@ -430,6 +412,12 @@ document.addEventListener('DOMContentLoaded', function () {
             aiStatus.classList.remove('text-red-700');
             aiStatus.classList.add('text-green-900');
         }
+    }
+
+    function setCameraStatus(message, isError = false) {
+        cameraStatus.textContent = message;
+        cameraStatus.classList.toggle('text-red-700', isError);
+        cameraStatus.classList.toggle('text-green-800', !isError);
     }
 
     function categoryForLabel(label) {
@@ -589,10 +577,7 @@ document.addEventListener('DOMContentLoaded', function () {
                 );
             }
 
-            const allDetections = data.detections || [];
-            const detections = allDetections.filter(function (item) {
-                return Number(item.confidence) >= MIN_CONFIDENCE;
-            });
+            const detections = data.detections || [];
 
             // Gambar bounding box
             drawBoxes(
@@ -605,14 +590,12 @@ document.addEventListener('DOMContentLoaded', function () {
                 resetDetection();
 
                 setStatus(
-                    allDetections.length > 0
-                        ? 'Keyakinan deteksi di bawah 50%. Foto objek sampah lebih dekat dan jelas.'
-                        : 'Tidak ada objek sampah yang terdeteksi. Coba foto lain.',
+                    'Tidak ada objek sampah yang terdeteksi. Coba foto yang lebih jelas.',
                     '⚠️',
                     true
                 );
 
-                return;
+                return null;
             }
 
             // Ambil objek dengan confidence tertinggi
@@ -638,6 +621,8 @@ document.addEventListener('DOMContentLoaded', function () {
 
             submitBtn.disabled = false;
 
+            return best;
+
         } catch (error) {
 
             console.error('YOLO Detection Error:', error);
@@ -649,6 +634,8 @@ document.addEventListener('DOMContentLoaded', function () {
                 '⚠️',
                 true
             );
+
+            return null;
 
         } finally {
 
@@ -775,59 +762,23 @@ document.addEventListener('DOMContentLoaded', function () {
 
 
     // ==========================================
-    // BUKA KAMERA
+    // KAMERA OTOMATIS + DETEKSI GERAK LOKAL
     // ==========================================
 
-    btnCamera.addEventListener('click', async function () {
-
-        if (
-            !navigator.mediaDevices ||
-            !navigator.mediaDevices.getUserMedia
-        ) {
-            input.setAttribute('capture', 'environment');
-            input.click();
-
-            return;
+    function stopMotionMonitoring() {
+        if (motionInterval) {
+            window.clearInterval(motionInterval);
+            motionInterval = null;
         }
 
-        try {
-
-            stream = await navigator.mediaDevices.getUserMedia({
-                video: {
-                    facingMode: {
-                        ideal: 'environment'
-                    }
-                },
-                audio: false
-            });
-
-            video.srcObject = stream;
-
-            await video.play();
-
-            menu.classList.add('hidden');
-            cameraBox.classList.remove('hidden');
-
-        } catch (error) {
-
-            console.error('Camera Error:', error);
-
-            alert(
-                'Kamera tidak bisa dibuka. Pastikan izin kamera sudah diizinkan di browser.'
-            );
-
-        }
-    });
-
-
-    // ==========================================
-    // MATIKAN KAMERA
-    // ==========================================
+        motionBaseline = null;
+        motionDetected = false;
+    }
 
     function stopCamera() {
+        stopMotionMonitoring();
 
         if (stream) {
-
             stream.getTracks().forEach(function (track) {
                 track.stop();
             });
@@ -836,76 +787,289 @@ document.addEventListener('DOMContentLoaded', function () {
         }
 
         video.srcObject = null;
-
-        cameraBox.classList.add('hidden');
-        menu.classList.remove('hidden');
+        isCameraPaused = true;
+        btnStopCamera.textContent = 'Nyalakan kamera';
+        btnRetryCamera.classList.remove('hidden');
+        setCameraStatus('Kamera mati. Tekan “Nyalakan kamera” untuk melanjutkan.');
     }
 
 
-    // ==========================================
-    // AMBIL FOTO DARI KAMERA
-    // ==========================================
+async function startCamera() {
+    cameraBox.classList.remove('hidden');
+    btnRetryCamera.classList.add('hidden');
+    btnStopCamera.textContent = 'Matikan kamera';
+    setCameraStatus('Mencari kamera DroidCam...');
 
-    btnSnap.addEventListener('click', function () {
+    if (!navigator.mediaDevices?.getUserMedia) {
+        isCameraPaused = true;
+        btnRetryCamera.classList.remove('hidden');
+        btnStopCamera.textContent = 'Nyalakan kamera';
+        setCameraStatus('Browser tidak mendukung akses kamera. Gunakan HTTPS.', true);
+        return;
+    }
 
-        if (!video.videoWidth || !video.videoHeight) {
-            alert('Kamera belum siap. Coba beberapa saat lagi.');
-            return;
-        }
+    try {
+        // 1. Minta izin kamera terlebih dahulu
+        const initialStream = await navigator.mediaDevices.getUserMedia({
+            video: true,
+            audio: false
+        });
 
-        canvas.width = video.videoWidth;
-        canvas.height = video.videoHeight;
+        // 2. Cari seluruh perangkat kamera
+        const devices = await navigator.mediaDevices.enumerateDevices();
 
-        const ctx = canvas.getContext('2d');
-
-        ctx.drawImage(
-            video,
-            0,
-            0,
-            canvas.width,
-            canvas.height
+        const cameras = devices.filter(
+            device => device.kind === 'videoinput'
         );
 
-        canvas.toBlob(function (blob) {
+        console.table(cameras.map(camera => ({
+            label: camera.label,
+            deviceId: camera.deviceId
+        })));
 
-            if (!blob) {
-                alert('Gagal mengambil foto dari kamera.');
+        // 3. Cari kamera DroidCam
+        const droidCam = cameras.find(camera =>
+            camera.label.toLowerCase().includes('droidcam')
+        );
+
+        if (droidCam) {
+            const currentTrack = initialStream.getVideoTracks()[0];
+            const currentDeviceId = currentTrack?.getSettings().deviceId;
+
+            // 4. Pastikan menggunakan DroidCam, bukan kamera lain
+            if (currentDeviceId !== droidCam.deviceId) {
+                initialStream.getTracks().forEach(track => track.stop());
+
+                stream = await navigator.mediaDevices.getUserMedia({
+                    video: {
+                        deviceId: {
+                            exact: droidCam.deviceId
+                        },
+                        width: { ideal: 1280 },
+                        height: { ideal: 720 }
+                    },
+                    audio: false
+                });
+            } else {
+                stream = initialStream;
+            }
+
+            console.log('Kamera terpilih:', droidCam.label);
+
+        } else {
+            // Jika DroidCam tidak ditemukan, gunakan kamera default
+            stream = initialStream;
+
+            console.warn(
+                'DroidCam tidak ditemukan. Menggunakan kamera default.',
+                cameras
+            );
+        }
+
+        // 5. Tampilkan video
+        video.srcObject = stream;
+        video.muted = true;
+        video.autoplay = true;
+        video.playsInline = true;
+
+        await video.play();
+
+        if (!video.videoWidth || !video.videoHeight) {
+            await new Promise((resolve, reject) => {
+                video.addEventListener('loadedmetadata', resolve, {
+                    once: true
+                });
+
+                video.addEventListener('error', reject, {
+                    once: true
+                });
+            });
+        }
+
+        console.log('Resolusi kamera:', video.videoWidth, video.videoHeight);
+
+        isCameraPaused = false;
+
+        setCameraStatus(
+            'Kamera aktif. Menunggu sampah masuk ke area pemindaian...'
+        );
+
+        // 6. Aktifkan deteksi gerakan
+        startMotionMonitoring();
+
+    } catch (error) {
+        console.error('Camera Error:', error);
+
+        if (stream) {
+            stream.getTracks().forEach(track => track.stop());
+            stream = null;
+        }
+
+        video.srcObject = null;
+        isCameraPaused = true;
+
+        btnRetryCamera.classList.remove('hidden');
+        btnStopCamera.textContent = 'Nyalakan kamera';
+
+        setCameraStatus(
+            `Kamera gagal dibuka: ${error.name} - ${error.message}`,
+            true
+        );
+    }
+}
+
+
+    function readMotionSample() {
+        if (!video.videoWidth || !video.videoHeight) {
+            return null;
+        }
+
+        const width = 96;
+        const height = 72;
+        canvas.width = width;
+        canvas.height = height;
+        const context = canvas.getContext('2d', { willReadFrequently: true });
+        context.drawImage(video, 0, 0, width, height);
+        const pixels = context.getImageData(0, 0, width, height).data;
+        const sample = new Uint8Array(width * height);
+
+        for (let index = 0, pixel = 0; index < pixels.length; index += 4, pixel += 1) {
+            sample[pixel] = Math.round(
+                pixels[index] * 0.299 + pixels[index + 1] * 0.587 + pixels[index + 2] * 0.114
+            );
+        }
+
+        return sample;
+    }
+
+    function startMotionMonitoring() {
+        stopMotionMonitoring();
+        setCameraStatus('Kamera aktif. Menunggu sampah masuk ke area pemindaian...');
+
+        motionInterval = window.setInterval(function () {
+            if (!stream || isAutoProcessing || isCameraPaused) {
                 return;
             }
 
-            const file = new File(
-                [blob],
-                'kamera.jpg',
-                {
-                    type: 'image/jpeg'
-                }
+            const sample = readMotionSample();
+            if (!sample) {
+                return;
+            }
+
+            if (!motionBaseline) {
+                motionBaseline = sample;
+                return;
+            }
+
+            let totalDifference = 0;
+            for (let index = 0; index < sample.length; index += 1) {
+                totalDifference += Math.abs(sample[index] - motionBaseline[index]);
+            }
+
+            const motionScore = totalDifference / sample.length;
+            motionBaseline = sample;
+
+            if (motionScore >= 6) {
+                motionDetected = true;
+                lastMotionAt = Date.now();
+                setCameraStatus('Sampah terdeteksi bergerak. Menunggu sampai posisinya stabil...');
+                return;
+            }
+
+            if (motionDetected && Date.now() - lastMotionAt >= 4000) {
+                motionDetected = false;
+                captureAndSave();
+            }
+        }, 300);
+    }
+
+    async function captureAndSave() {
+        if (isAutoProcessing || !video.videoWidth || !video.videoHeight) {
+            return;
+        }
+
+        isAutoProcessing = true;
+        setCameraStatus('Objek stabil 4 detik. Mengambil dan menganalisis foto...');
+        setStatus('Mengirim satu foto ke AI untuk dianalisis...', '🤖');
+        loadingDots.classList.remove('hidden');
+        scanLine.classList.remove('hidden');
+        const captureScale = Math.min(1, 1280 / Math.max(video.videoWidth, video.videoHeight));
+        canvas.width = Math.round(video.videoWidth * captureScale);
+        canvas.height = Math.round(video.videoHeight * captureScale);
+        canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
+
+        try {
+            const blob = await new Promise(function (resolve) {
+                canvas.toBlob(resolve, 'image/jpeg', 0.82);
+            });
+
+            if (!blob) {
+                throw new Error('Foto otomatis gagal diambil.');
+            }
+
+            const file = new File([blob], 'kamera-otomatis.jpg', { type: 'image/jpeg' });
+            const formData = new FormData();
+            formData.append('image', file);
+
+            const response = await fetch(scanForm.action, {
+                method: 'POST',
+                headers: {
+                    'X-CSRF-TOKEN': document.querySelector('input[name="_token"]').value,
+                    'Accept': 'application/json'
+                },
+                body: formData
+            });
+
+            const data = await response.json();
+            if (!response.ok) {
+                throw new Error(data.message || 'Foto gagal dianalisis atau disimpan.');
+            }
+
+            if (previewObjectUrl) {
+                URL.revokeObjectURL(previewObjectUrl);
+            }
+
+            previewObjectUrl = URL.createObjectURL(file);
+            previewBox.classList.remove('hidden');
+            submitBtn.classList.add('hidden');
+            preview.onload = function () {
+                drawBoxes(data.detections || [], data.image_width, data.image_height);
+            };
+            preview.src = previewObjectUrl;
+
+            labelInput.value = data.label || '';
+            confidenceInput.value = data.confidence || '';
+            const percentage = Number(data.confidence || 0).toFixed(2);
+            const category = categoryForLabel(data.label);
+            setStatus(
+                `${category || 'Jenis belum dikenali'}: ${data.label} (${percentage}%). Hasil tersimpan.`,
+                '✅'
             );
+            setCameraStatus('Scan selesai. Kamera tetap aktif dan menunggu sampah berikutnya.');
+        } catch (error) {
+            console.error('Automatic scan error:', error);
+            const errorMessage = error.message || 'Penyebab tidak diketahui';
+            setStatus(`Scan gagal: ${errorMessage}`, '⚠️', true);
+            setCameraStatus(`Scan gagal: ${errorMessage}. Kamera tetap aktif menunggu gerakan berikutnya.`, true);
+        } finally {
+            loadingDots.classList.add('hidden');
+            scanLine.classList.add('hidden');
+            isAutoProcessing = false;
+            motionBaseline = readMotionSample();
+            motionDetected = false;
+        }
+    }
 
-            // Masukkan foto kamera ke input file
-            const dataTransfer = new DataTransfer();
-
-            dataTransfer.items.add(file);
-
-            input.files = dataTransfer.files;
-
-            // Matikan kamera
+    btnStopCamera.addEventListener('click', function () {
+        if (stream) {
             stopCamera();
+            return;
+        }
 
-            // Tampilkan preview dan deteksi
-            showPreview(file);
-
-        }, 'image/jpeg', 0.9);
-
+        startCamera();
     });
 
-
-    // ==========================================
-    // BATAL KAMERA
-    // ==========================================
-
-    btnCancel.addEventListener('click', function () {
-        stopCamera();
-    });
+    btnRetryCamera.addEventListener('click', startCamera);
 
 
     // ==========================================
@@ -951,6 +1115,9 @@ document.addEventListener('DOMContentLoaded', function () {
             URL.revokeObjectURL(previewObjectUrl);
         }
     });
+
+    cameraBox.classList.remove('hidden');
+    startCamera();
 
 });
 </script>

@@ -11,8 +11,6 @@ use Illuminate\Support\Facades\Http;
 class ScanController extends Controller
 {
     private const MAX_SIDE = 600;
-    private const MIN_CONFIDENCE_PERCENT = 50;
-
     private const LABEL_ALIASES = [
         'organic waste' => 'organic',
         'food waste' => 'organic',
@@ -59,6 +57,10 @@ class ScanController extends Controller
             ->post(rtrim(env('YOLO_API_URL', 'http://192.168.1.7:8001'), '/') . '/api/detect');
 
         if (! $response->successful()) {
+            if ($request->expectsJson()) {
+                return response()->json(['message' => 'YOLO gagal memproses gambar. Coba lagi.'], 502);
+            }
+
             return back()->withErrors([
                 'image' => 'YOLO gagal memproses gambar. Coba lagi.',
             ])->withInput();
@@ -68,6 +70,12 @@ class ScanController extends Controller
         $annotatedImage = $response->json('annotated_image');
 
     } catch (\Throwable $e) {
+        if ($request->expectsJson()) {
+            return response()->json([
+                'message' => 'Tidak dapat terhubung ke server YOLO. Pastikan FastAPI sedang berjalan.',
+            ], 502);
+        }
+
         return back()->withErrors([
             'image' => 'Tidak dapat terhubung ke server YOLO. Pastikan FastAPI sedang berjalan.',
         ])->withInput();
@@ -75,6 +83,10 @@ class ScanController extends Controller
 
     // Ambil hasil deteksi dengan confidence tertinggi
     if (empty($detections)) {
+        if ($request->expectsJson()) {
+            return response()->json(['message' => 'YOLO tidak menemukan objek sampah pada gambar.'], 422);
+        }
+
         return back()->withErrors([
             'image' => 'YOLO tidak menemukan objek sampah pada gambar.',
         ])->withInput();
@@ -82,14 +94,17 @@ class ScanController extends Controller
 
     $bestDetection = collect($detections)
         ->filter(fn ($detection) => is_array($detection)
-            && is_numeric($detection['confidence'] ?? null)
-            && (float) $detection['confidence'] >= self::MIN_CONFIDENCE_PERCENT / 100)
+            && is_numeric($detection['confidence'] ?? null))
         ->sortByDesc(fn ($detection) => (float) $detection['confidence'])
         ->first();
 
     if (! $bestDetection) {
+        if ($request->expectsJson()) {
+            return response()->json(['message' => 'YOLO tidak mengirim nilai keyakinan deteksi yang valid.'], 422);
+        }
+
         return back()->withErrors([
-            'image' => 'Tidak ada deteksi dengan keyakinan minimal 50%. Foto sampah lebih dekat dan jelas, lalu coba lagi.',
+            'image' => 'YOLO tidak mengirim nilai keyakinan deteksi yang valid.',
         ])->withInput();
     }
 
@@ -133,6 +148,20 @@ class ScanController extends Controller
     ]);
 
     $reward = $gamification->awardScan($scan, $duplicate);
+
+    if ($request->expectsJson()) {
+        return response()->json([
+            'message' => 'Hasil scan berhasil disimpan.',
+            'scan_url' => route('scan.show', $scan),
+            'label' => $label,
+            'confidence' => $confidence,
+            'category' => $this->categoryForLabel((string) $label),
+            'duplicate' => $duplicate,
+            'detections' => $detections,
+            'image_width' => $response->json('image_width'),
+            'image_height' => $response->json('image_height'),
+        ], 201);
+    }
 
     return redirect()
         ->route('scan.show', $scan)
@@ -209,7 +238,7 @@ return view('hasil', compact('scan', 'topCategories', 'metrik'));
 
     /**
      * @param array<int, array<string, mixed>> $detections
-     * @return array{categories: array<int, array{name: string, confidence: float}>}
+     * @return array{categories: aOrray<int, array{name: string, confidence: float}>}
      */
     private function buildDetectionSummary(array $detections): array
     {
