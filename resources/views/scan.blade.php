@@ -59,7 +59,7 @@
             </h2>
 
             <p class="mt-1 text-sm text-gray-500">
-                Kamera memindai otomatis. Letakkan sampah di area kamera dan tunggu sampai diam sekitar 4 detik.
+                Kamera memindai otomatis pada 15 FPS. Setelah gerakan besar berhenti selama 4 detik, sampah langsung dianalisis. Gerakan kecil diabaikan.
             </p>
         </div>
 
@@ -261,7 +261,7 @@
                         2
                     </span>
 
-                    <span>Setelah objek diam 4 detik, satu foto dikirim ke YOLO</span>
+                    <span>Setelah 4 detik tanpa gerakan besar, satu foto dikirim ke YOLO</span>
                 </div>
 
                 <div class="flex items-center gap-3">
@@ -306,10 +306,22 @@ document.addEventListener('DOMContentLoaded', function () {
 
     const scanForm = document.getElementById('scanForm');
 
+    const CAMERA_FPS = 15;
+    const MOTION_SAMPLE_INTERVAL = 1000 / CAMERA_FPS;
+    const STABILITY_DELAY = 4000;
+    const MOTION_REFERENCE_INTERVAL = 300;
+    const ENTRY_MOTION_THRESHOLD = 2.5;
+    const LARGE_MOTION_THRESHOLD = 14;
+    const SIGNIFICANT_PIXEL_CHANGE = 25;
+    const ENTRY_CHANGED_AREA = 0.015;
+    const LARGE_CHANGED_AREA = 0.15;
+
     let stream = null;
     let previewObjectUrl = null;
     let motionInterval = null;
     let motionBaseline = null;
+    let motionBaselineAt = 0;
+    let sceneBaseline = null;
     let motionDetected = false;
     let lastMotionAt = 0;
     let isAutoProcessing = false;
@@ -501,6 +513,7 @@ document.addEventListener('DOMContentLoaded', function () {
         }
 
         motionBaseline = null;
+        motionBaselineAt = 0;
         motionDetected = false;
     }
 
@@ -522,6 +535,30 @@ document.addEventListener('DOMContentLoaded', function () {
         setCameraStatus('Kamera mati. Tekan “Nyalakan kamera” untuk melanjutkan.');
     }
 
+    async function openCamera(videoConstraints = {}) {
+        try {
+            return await navigator.mediaDevices.getUserMedia({
+                video: {
+                    ...videoConstraints,
+                    frameRate: { ideal: CAMERA_FPS, max: CAMERA_FPS }
+                },
+                audio: false
+            });
+        } catch (error) {
+            if (error.name !== 'OverconstrainedError' || (error.constraint && error.constraint !== 'frameRate')) {
+                throw error;
+            }
+
+            return navigator.mediaDevices.getUserMedia({
+                video: {
+                    ...videoConstraints,
+                    frameRate: { ideal: CAMERA_FPS }
+                },
+                audio: false
+            });
+        }
+    }
+
 
     async function startCamera() {
         cameraBox.classList.remove('hidden');
@@ -537,10 +574,7 @@ document.addEventListener('DOMContentLoaded', function () {
             }
 
             // 1. Minta izin kamera terlebih dahulu
-            stream = await navigator.mediaDevices.getUserMedia({
-                video: true,
-                audio: false
-            });
+            stream = await openCamera();
 
             // 2. Cari seluruh perangkat kamera
             const devices = await navigator.mediaDevices.enumerateDevices();
@@ -567,15 +601,12 @@ document.addEventListener('DOMContentLoaded', function () {
                 if (currentDeviceId !== droidCam.deviceId) {
                     stream.getTracks().forEach(track => track.stop());
 
-                    stream = await navigator.mediaDevices.getUserMedia({
-                        video: {
-                            deviceId: {
-                                exact: droidCam.deviceId
-                            },
-                            width: { ideal: 1280 },
-                            height: { ideal: 720 }
+                    stream = await openCamera({
+                        deviceId: {
+                            exact: droidCam.deviceId
                         },
-                        audio: false
+                        width: { ideal: 1280 },
+                        height: { ideal: 720 }
                     });
                 }
 
@@ -645,7 +676,7 @@ document.addEventListener('DOMContentLoaded', function () {
 
 
     function readMotionSample() {
-        if (!video.videoWidth || !video.videoHeight) {
+        if (!video.videoWidth || !video.videoHeight || video.readyState < 2) {
             return null;
         }
 
@@ -667,6 +698,25 @@ document.addEventListener('DOMContentLoaded', function () {
         return sample;
     }
 
+    function measureMotion(sample, baseline) {
+        let totalDifference = 0;
+        let changedPixels = 0;
+
+        for (let index = 0; index < sample.length; index += 1) {
+            const difference = Math.abs(sample[index] - baseline[index]);
+            totalDifference += difference;
+
+            if (difference >= SIGNIFICANT_PIXEL_CHANGE) {
+                changedPixels += 1;
+            }
+        }
+
+        return {
+            score: totalDifference / sample.length,
+            changedArea: changedPixels / sample.length
+        };
+    }
+
     function startMotionMonitoring() {
         stopMotionMonitoring();
         setCameraStatus('Kamera aktif. Menunggu sampah masuk ke area pemindaian...');
@@ -681,31 +731,52 @@ document.addEventListener('DOMContentLoaded', function () {
                 return;
             }
 
+            const now = performance.now();
+
             if (!motionBaseline) {
                 motionBaseline = sample;
+                motionBaselineAt = now;
+            }
+
+            const movement = measureMotion(sample, motionBaseline);
+            if (now - motionBaselineAt >= MOTION_REFERENCE_INTERVAL) {
+                motionBaseline = sample;
+                motionBaselineAt = now;
+            }
+
+            const largeMotion = movement.score >= LARGE_MOTION_THRESHOLD || movement.changedArea >= LARGE_CHANGED_AREA;
+
+            if (!motionDetected) {
+                // Bandingkan dengan adegan terakhir, bukan hanya frame sebelumnya, agar objek yang masuk perlahan tidak terlewat.
+                const sceneChange = sceneBaseline ? measureMotion(sample, sceneBaseline) : null;
+                const entryMotion = !sceneChange || sceneChange.score >= ENTRY_MOTION_THRESHOLD || sceneChange.changedArea >= ENTRY_CHANGED_AREA;
+
+                if (entryMotion) {
+                    motionDetected = true;
+                    lastMotionAt = now;
+                    setCameraStatus('Memeriksa objek. Menunggu hingga tidak ada gerakan besar selama 4 detik...');
+                }
+
                 return;
             }
 
-            let totalDifference = 0;
-            for (let index = 0; index < sample.length; index += 1) {
-                totalDifference += Math.abs(sample[index] - motionBaseline[index]);
-            }
-
-            const motionScore = totalDifference / sample.length;
-            motionBaseline = sample;
-
-            if (motionScore >= 6) {
-                motionDetected = true;
-                lastMotionAt = Date.now();
-                setCameraStatus('Sampah terdeteksi bergerak. Menunggu sampai posisinya stabil...');
+            if (largeMotion) {
+                lastMotionAt = now;
+                motionBaseline = sample;
+                motionBaselineAt = now;
+                setCameraStatus('Gerakan besar terdeteksi. Menunggu objek stabil selama 4 detik...');
                 return;
             }
 
-            if (motionDetected && Date.now() - lastMotionAt >= 4000) {
+            if (now - lastMotionAt >= STABILITY_DELAY) {
                 motionDetected = false;
+                sceneBaseline = sample;
                 captureAndSave();
+                return;
             }
-        }, 300);
+
+            setCameraStatus('Posisi sampah stabil. Gerakan kecil diabaikan, analisis segera dimulai...');
+        }, MOTION_SAMPLE_INTERVAL);
     }
 
     function restartCameraAfterScan() {
@@ -767,6 +838,12 @@ document.addEventListener('DOMContentLoaded', function () {
             });
 
             const data = await response.json();
+            if (response.status === 422 && data.message === 'YOLO tidak menemukan objek sampah pada gambar.') {
+                setStatus('Belum ada sampah terdeteksi. Letakkan sampah di depan kamera.');
+                setCameraStatus('Kamera aktif. Menunggu sampah masuk ke area pemindaian...');
+                return;
+            }
+
             if (!response.ok) {
                 throw new Error(data.message || 'Foto gagal dianalisis atau disimpan.');
             }
@@ -802,7 +879,8 @@ document.addEventListener('DOMContentLoaded', function () {
             loadingDots.classList.add('hidden');
             scanLine.classList.add('hidden');
             isAutoProcessing = false;
-            motionBaseline = stream ? readMotionSample() : null;
+            motionBaseline = null;
+            motionBaselineAt = 0;
             motionDetected = false;
         }
     }
@@ -813,10 +891,14 @@ document.addEventListener('DOMContentLoaded', function () {
             return;
         }
 
+        sceneBaseline = null;
         startCamera();
     });
 
-    btnRetryCamera.addEventListener('click', startCamera);
+    btnRetryCamera.addEventListener('click', function () {
+        sceneBaseline = null;
+        startCamera();
+    });
 
 
     // ==========================================

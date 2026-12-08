@@ -16,6 +16,15 @@ MIN_CONFIDENCE = 0.50
 app = FastAPI(title="Waste YOLO Detection API")
 model = None
 
+def select_nearest_detection(detections):
+    def proximity_key(detection):
+        x1, y1, x2, y2 = detection["box"]
+        area = max(0.0, x2 - x1) * max(0.0, y2 - y1)
+        return area, detection["confidence"]
+
+    valid_detections = [item for item in detections if proximity_key(item)[0] > 0]
+    return [max(valid_detections, key=proximity_key)] if valid_detections else []
+
 @app.on_event("startup")
 def load_yolo():
     global model
@@ -69,7 +78,8 @@ async def detect(file: UploadFile = File(...)):
                         max(0.0, min(float(height), y2))
                     ]
                 })
-        detections.sort(key=lambda item: item["confidence"], reverse=True)
+        # Ukuran bounding box menjadi perkiraan kedekatan objek ke kamera.
+        detections = select_nearest_detection(detections)
 
         annotated_rgb = image.copy()
         draw = ImageDraw.Draw(annotated_rgb)
