@@ -83,7 +83,7 @@
                     </h2>
 
                     <p class="mt-2 text-sm leading-relaxed text-green-800 sm:text-base">
-                        Ambil foto atau upload gambar sampah untuk mengetahui
+                        Pindai sampah dengan kamera untuk mengetahui
                         jenis dan cara pengelolaannya.
                     </p>
 
